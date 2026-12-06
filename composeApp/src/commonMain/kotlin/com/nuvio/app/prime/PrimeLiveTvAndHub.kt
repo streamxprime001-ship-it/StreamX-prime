@@ -67,6 +67,13 @@ fun PrimeQuickHubOverlay(
 ) {
     var hubExpanded by remember { mutableStateOf(false) }
     var activeModal by remember { mutableStateOf(PrimeOverlayMode.NONE) }
+    var availableUpdate by remember { mutableStateOf<PrimeUpdateInfo?>(null) }
+    var updateCheckToast by remember { mutableStateOf<String?>(null) }
+    val hubScope = rememberCoroutineScope()
+
+    LaunchedEffect(session.uid) {
+        availableUpdate = PrimeAutoUpdater.checkForUpdate(session.idToken)
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Compact translucent edge pill so it never blocks MovieBox/Netflix hero banners
@@ -131,6 +138,27 @@ fun PrimeQuickHubOverlay(
                             hubExpanded = false
                             activeModal = PrimeOverlayMode.MOVIE_REQUEST
                         }
+                        PrimeHubMenuButton("🔄 Check Online Update") {
+                            updateCheckToast = "Checking..."
+                            hubScope.launch {
+                                val found = PrimeAutoUpdater.checkForUpdate(session.idToken)
+                                if (found != null) {
+                                    updateCheckToast = null
+                                    hubExpanded = false
+                                    availableUpdate = found
+                                } else {
+                                    updateCheckToast = "✓ App is Up to Date (v${PrimeAutoUpdater.CURRENT_APP_VERSION})"
+                                }
+                            }
+                        }
+                        if (!updateCheckToast.isNullOrBlank()) {
+                            Text(
+                                text = updateCheckToast!!,
+                                color = Color(0xFF38BDF8),
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
                         PrimeHubMenuButton("🛡️ Admin Panel (PIN)") {
                             hubExpanded = false
                             activeModal = PrimeOverlayMode.ADMIN_PANEL
@@ -138,6 +166,13 @@ fun PrimeQuickHubOverlay(
                     }
                 }
             }
+        }
+
+        if (availableUpdate != null) {
+            PrimeUpdateDialog(
+                info = availableUpdate!!,
+                onDismiss = { availableUpdate = null }
+            )
         }
 
         when (activeModal) {

@@ -12,6 +12,7 @@
         android:name="android.hardware.wifi"
         android:required="false" />
 
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:name="com.nuvio.app.NuvioApplication"
         android:allowBackup="false"
