@@ -1,5 +1,7 @@
 package com.nuvio.app.features.settings
 
+import com.nuvio.app.prime.PrimeAdminPinGuard
+
 import com.nuvio.app.core.build.AppFeaturePolicy
 
 import androidx.compose.foundation.layout.Arrangement

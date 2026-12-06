@@ -21,6 +21,7 @@ import com.nuvio.app.features.servers.silo.SiloArtworkInterceptor
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.navigation.AppRoute
 import com.nuvio.app.navigation.TabsRoute
+import com.nuvio.app.prime.PrimeAuthWrapper
 
 fun disposeRoute(route: AppRoute) {
     disposeRouteResources(route)
@@ -47,6 +48,7 @@ fun App(
     appGateController: AppGateController? = null,
 ) {
     AppEnvironment {
+        PrimeAuthWrapper {
         AppGate(
             initialTab = initialTab,
             initialRoute = initialRoute,
@@ -67,6 +69,7 @@ fun App(
             nativeProfileSwitcherController = nativeProfileSwitcherController,
             appGateController = appGateController,
         )
+        }
     }
 }
 

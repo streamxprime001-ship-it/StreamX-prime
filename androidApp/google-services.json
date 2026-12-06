@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "976816156132",
+    "firebase_url": "https://streamx-prime-default-rtdb.firebaseio.com",
+    "project_id": "streamx-prime",
+    "storage_bucket": "streamx-prime.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:976816156132:android:ba4fb1107d8fd55a926bf1",
+        "android_client_info": {
+          "package_name": "StreamXprime.official"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCCjWzeU8a89p4dcF8VlyDi7SJdFfbSdnY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
