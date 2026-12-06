@@ -587,3 +587,14 @@ private fun PrimeEvolutionBrandHeader() {
         )
     }
 }
+
+@Composable
+fun PrimeAuthWrapper(
+    firebaseApiKey: String,
+    content: @Composable () -> Unit
+) {
+    PrimeGateScreen(
+        firebaseApiKey = firebaseApiKey,
+        content = content
+    )
+}
