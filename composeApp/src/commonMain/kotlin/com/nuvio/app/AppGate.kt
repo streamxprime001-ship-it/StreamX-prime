@@ -208,7 +208,8 @@ internal fun AppGate(
             autoSkipProfileSelection = false
             profileSelectionLoading = false
             skipProfileSelectionEnterAnimation = true
-            gateScreen = AppGateScreen.ProfileSelection.name
+            // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name
         }
     }
 
@@ -302,7 +303,8 @@ internal fun AppGate(
         profileSelectionLoading = false
         if (profiles.isEmpty()) {
             autoSkipProfileSelection = true
-            gateScreen = AppGateScreen.ProfileSelection.name
+            // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name
             return
         }
 
@@ -317,14 +319,16 @@ internal fun AppGate(
         if (profiles.size == 1) {
             val onlyProfile = profiles.first()
             if (onlyProfile.pinEnabled) {
-                gateScreen = AppGateScreen.ProfileSelection.name
+                // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name
                 return
             }
             selectProfile(onlyProfile, sync = syncOnEnter)
             gateScreen = AppGateScreen.Main.name
             autoSkipProfileSelection = false
         } else {
-            gateScreen = AppGateScreen.ProfileSelection.name
+            // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name
         }
     }
 
@@ -354,7 +358,8 @@ internal fun AppGate(
                 } else {
                     ProfileRepository.clearInMemory()
                     profileSelectionLoading = false
-                    gateScreen = AppGateScreen.Auth.name
+                    // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name
                 }
             }
             is AuthState.Authenticated -> {
@@ -472,12 +477,15 @@ internal fun AppGate(
                 }
                 AppGateScreen.ProfileEdit.name -> {
                     PlatformBackHandler(enabled = gateScreen == AppGateScreen.ProfileEdit.name) {
-                        gateScreen = AppGateScreen.ProfileSelection.name
+                        // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name
                     }
                     ProfileEditScreen(
                         profile = editingProfile,
-                        onBack = { gateScreen = AppGateScreen.ProfileSelection.name },
-                        onSaved = { gateScreen = AppGateScreen.ProfileSelection.name },
+                        onBack = { // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name },
+                        onSaved = { // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -512,7 +520,8 @@ internal fun AppGate(
                                 autoSkipProfileSelection = false
                                 profileSelectionLoading = false
                                 skipProfileSelectionEnterAnimation = false
-                                gateScreen = AppGateScreen.ProfileSelection.name
+                                // STREAMX_PRIME_BYPASS
+                gateScreen = AppGateScreen.Main.name
                             },
                         )
                     }

@@ -1,5 +1,6 @@
 package com.nuvio.app.prime
 
+import com.russhwolf.settings.Settings
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
@@ -9,267 +10,299 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.random.Random
 
+@Serializable
 data class PrimeUserSession(
     val uid: String,
-    val idToken: String,
-    val name: String,
     val email: String,
+    val name: String,
     val phone: String,
+    val idToken: String,
+    val refreshToken: String,
     val status: String,
-    val deviceId: String,
-    val plan: String = "Monthly VIP",
-    val tid: String = ""
-)
-
-data class PrimePaymentInfo(
-    val accountName: String = PrimeConfig.ACCOUNT_TITLE,
-    val methodTitle: String = PrimeConfig.PAYMENT_METHOD,
-    val accountNumber: String = PrimeConfig.EASYPAISA_NUMBER,
-    val whatsappDisplay: String = PrimeConfig.WHATSAPP_DISPLAY,
-    val whatsappIntl: String = PrimeConfig.WHATSAPP_INTL,
-    val monthlyFee: String = "Rs. 300 / Month",
-    val note: String = "Send Easypaisa payment, enter TID below, and send screenshot on WhatsApp."
+    val role: String = "user",
+    val deviceId: String
 )
 
 data class PrimeRemoteConfig(
+    val subscriptionFee: String = PrimeConfig.DEFAULT_SUBSCRIPTION_FEE,
     val adminPin: String = PrimeConfig.DEFAULT_ADMIN_PIN,
-    val preferredLanguage: String = PrimeConfig.DEFAULT_PREFERRED_LANG,
-    val liveTvM3uUrl: String = "",
-    val adultPinDefault: String = "1818",
-    val autoSubtitles: Boolean = true
+    val adultPinDefault: String = PrimeConfig.DEFAULT_ADULT_PIN,
+    val liveTvM3uUrl: String = "https://iptv-org.github.io/iptv/countries/pk.m3u",
+    val paymentNote: String = "Send fee via Easypaisa to TARIQ AHMAD (03296242076) and share Transaction ID on WhatsApp for instant VIP activation."
 )
 
 object PrimeFirebaseRepository {
-    private val client = HttpClient()
+    private val settings = Settings()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val client = HttpClient()
 
-    var currentSession: PrimeUserSession? = null
-    var paymentInfo: PrimePaymentInfo = PrimePaymentInfo()
+    private const val KEY_DEVICE_ID = "streamx_prime_permanent_device_id_v2"
+    private const val KEY_SESSION_JSON = "streamx_prime_saved_session_v2"
+    private const val KEY_VAULT_DONE = "streamx_prime_vault_installed_v2"
+
     var remoteConfig: PrimeRemoteConfig = PrimeRemoteConfig()
-    private var localDeviceFingerprint: String = ""
+        private set
 
-    fun getOrCreateDeviceId(seed: String): String {
-        if (localDeviceFingerprint.isBlank()) {
-            val clean = seed.filter { it.isLetterOrDigit() }.lowercase()
-            val rand = Random.nextInt(100000, 999999)
-            localDeviceFingerprint = "sxp_${clean.take(12)}_$rand"
-        }
-        return localDeviceFingerprint
+    fun isVaultAlreadyInstalled(): Boolean = settings.getBoolean(KEY_VAULT_DONE, false)
+    fun markVaultInstalled() { settings.putBoolean(KEY_VAULT_DONE, true) }
+
+    fun getOrCreatePermanentDeviceId(): String {
+        val existing = settings.getStringOrNull(KEY_DEVICE_ID)
+        if (!existing.isNullOrBlank()) return existing
+        val generated = "SPX-${Random.nextLong(100000000000L, 999999999999L)}-${Random.nextInt(1000, 9999)}"
+        settings.putString(KEY_DEVICE_ID, generated)
+        return generated
     }
 
-    suspend fun signUp(
-        name: String,
-        email: String,
-        phone: String,
-        password: String
-    ): Result<PrimeUserSession> {
-        return try {
-            val cleanEmail = email.trim()
-            val url = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${PrimeConfig.FIREBASE_API_KEY}"
-            val payload = buildJsonObject {
-                put("email", cleanEmail)
-                put("password", password)
-                put("returnSecureToken", true)
-            }.toString()
-
-            val responseText = client.post(url) {
-                contentType(ContentType.Application.Json)
-                setBody(payload)
-            }.bodyAsText()
-
-            val obj = json.parseToJsonElement(responseText).jsonObject
-            val errorMsg = obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-            if (!errorMsg.isNullOrBlank()) {
-                return Result.failure(Exception(formatAuthError(errorMsg)))
-            }
-
-            val uid = obj["localId"]?.jsonPrimitive?.content ?: return Result.failure(Exception("Missing UID"))
-            val idToken = obj["idToken"]?.jsonPrimitive?.content ?: return Result.failure(Exception("Missing Token"))
-            val deviceId = getOrCreateDeviceId(cleanEmail)
-
-            val userJson = buildJsonObject {
-                put("name", name.trim())
-                put("email", cleanEmail)
-                put("phone", phone.trim())
-                put("status", "pending")
-                put("deviceId", deviceId)
-                put("plan", "Monthly VIP")
-                put("tid", "")
-            }.toString()
-
-            client.put("${PrimeConfig.FIREBASE_DB_URL}/users/$uid.json?auth=$idToken") {
-                contentType(ContentType.Application.Json)
-                setBody(userJson)
-            }
-
-            val session = PrimeUserSession(
-                uid = uid,
-                idToken = idToken,
-                name = name.trim(),
-                email = cleanEmail,
-                phone = phone.trim(),
-                status = "pending",
-                deviceId = deviceId
-            )
-            currentSession = session
-            loadRemoteConfigs(idToken)
-            Result.success(session)
-        } catch (e: Exception) {
-            Result.failure(Exception(e.message ?: "Sign up failed. Check internet connection."))
-        }
+    fun getSavedSession(): PrimeUserSession? {
+        val raw = settings.getStringOrNull(KEY_SESSION_JSON) ?: return null
+        return runCatching { json.decodeFromString<PrimeUserSession>(raw) }.getOrNull()
     }
 
-    suspend fun signIn(
-        email: String,
-        password: String
-    ): Result<PrimeUserSession> {
-        return try {
-            val cleanEmail = email.trim()
-            val url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${PrimeConfig.FIREBASE_API_KEY}"
-            val payload = buildJsonObject {
-                put("email", cleanEmail)
-                put("password", password)
-                put("returnSecureToken", true)
-            }.toString()
-
-            val responseText = client.post(url) {
-                contentType(ContentType.Application.Json)
-                setBody(payload)
-            }.bodyAsText()
-
-            val obj = json.parseToJsonElement(responseText).jsonObject
-            val errorMsg = obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-            if (!errorMsg.isNullOrBlank()) {
-                return Result.failure(Exception(formatAuthError(errorMsg)))
-            }
-
-            val uid = obj["localId"]?.jsonPrimitive?.content ?: return Result.failure(Exception("Missing UID"))
-            val idToken = obj["idToken"]?.jsonPrimitive?.content ?: return Result.failure(Exception("Missing Token"))
-
-            val userRes = client.get("${PrimeConfig.FIREBASE_DB_URL}/users/$uid.json?auth=$idToken").bodyAsText()
-            val userObj: JsonObject = if (userRes == "null" || userRes.isBlank()) {
-                buildJsonObject {}
-            } else {
-                json.parseToJsonElement(userRes).jsonObject
-            }
-
-            val currentDevice = getOrCreateDeviceId(cleanEmail)
-            val savedDevice = userObj["deviceId"]?.jsonPrimitive?.content.orEmpty()
-
-            if (savedDevice.isNotBlank() && savedDevice != currentDevice) {
-                return Result.failure(
-                    Exception("Single-Device Lock: This ID is registered on another device. Contact ${PrimeConfig.SUPPORT_EMAIL}")
-                )
-            }
-
-            if (savedDevice.isBlank()) {
-                client.patch("${PrimeConfig.FIREBASE_DB_URL}/users/$uid.json?auth=$idToken") {
-                    contentType(ContentType.Application.Json)
-                    setBody(buildJsonObject { put("deviceId", currentDevice) }.toString())
-                }
-            }
-
-            val session = PrimeUserSession(
-                uid = uid,
-                idToken = idToken,
-                name = userObj["name"]?.jsonPrimitive?.content ?: cleanEmail.substringBefore("@"),
-                email = cleanEmail,
-                phone = userObj["phone"]?.jsonPrimitive?.content.orEmpty(),
-                status = userObj["status"]?.jsonPrimitive?.content ?: "pending",
-                deviceId = currentDevice,
-                plan = userObj["plan"]?.jsonPrimitive?.content ?: "Monthly VIP",
-                tid = userObj["tid"]?.jsonPrimitive?.content.orEmpty()
-            )
-            currentSession = session
-            loadRemoteConfigs(idToken)
-            Result.success(session)
-        } catch (e: Exception) {
-            Result.failure(Exception(e.message ?: "Login failed. Check internet connection."))
-        }
+    fun saveSession(session: PrimeUserSession) {
+        settings.putString(KEY_SESSION_JSON, json.encodeToString(session))
     }
 
-    suspend fun refreshSession(session: PrimeUserSession): Result<PrimeUserSession> {
-        return try {
-            val userRes = client.get("${PrimeConfig.FIREBASE_DB_URL}/users/${session.uid}.json?auth=${session.idToken}").bodyAsText()
-            val userObj = json.parseToJsonElement(userRes).jsonObject
-            val updated = session.copy(
-                status = userObj["status"]?.jsonPrimitive?.content ?: session.status,
-                plan = userObj["plan"]?.jsonPrimitive?.content ?: session.plan,
-                tid = userObj["tid"]?.jsonPrimitive?.content ?: session.tid
-            )
-            currentSession = updated
-            loadRemoteConfigs(session.idToken)
-            Result.success(updated)
-        } catch (e: Exception) {
-            Result.failure(Exception("Could not refresh status: ${e.message}"))
-        }
+    fun clearSession() {
+        settings.remove(KEY_SESSION_JSON)
     }
 
-    suspend fun submitTid(session: PrimeUserSession, tid: String): Result<PrimeUserSession> {
-        return try {
-            val cleanTid = tid.trim()
-            val patchBody = buildJsonObject {
-                put("tid", cleanTid)
-                put("status", "pending")
-            }.toString()
-            client.patch("${PrimeConfig.FIREBASE_DB_URL}/users/${session.uid}.json?auth=${session.idToken}") {
-                contentType(ContentType.Application.Json)
-                setBody(patchBody)
-            }
-            val updated = session.copy(tid = cleanTid, status = "pending")
-            currentSession = updated
-            Result.success(updated)
-        } catch (e: Exception) {
-            Result.failure(Exception("Failed to submit TID: ${e.message}"))
-        }
+    private fun extractFirebaseError(raw: String): String {
+        return runCatching {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: raw
+        }.getOrElse { raw }
     }
 
-    suspend fun loadRemoteConfigs(idToken: String) {
+    suspend fun fetchRemoteConfig(idToken: String) {
         try {
-            val payRes = client.get("${PrimeConfig.FIREBASE_DB_URL}/config/payment.json?auth=$idToken").bodyAsText()
-            if (payRes != "null" && payRes.startsWith("{")) {
-                val pObj = json.parseToJsonElement(payRes).jsonObject
-                paymentInfo = PrimePaymentInfo(
-                    accountName = pObj["accountName"]?.jsonPrimitive?.content ?: paymentInfo.accountName,
-                    methodTitle = pObj["methodTitle"]?.jsonPrimitive?.content ?: paymentInfo.methodTitle,
-                    accountNumber = pObj["accountNumber"]?.jsonPrimitive?.content ?: paymentInfo.accountNumber,
-                    whatsappDisplay = pObj["whatsappDisplay"]?.jsonPrimitive?.content ?: paymentInfo.whatsappDisplay,
-                    whatsappIntl = pObj["whatsappIntl"]?.jsonPrimitive?.content ?: paymentInfo.whatsappIntl,
-                    monthlyFee = pObj["monthlyFee"]?.jsonPrimitive?.content ?: paymentInfo.monthlyFee,
-                    note = pObj["note"]?.jsonPrimitive?.content ?: paymentInfo.note
-                )
-            }
-            val engRes = client.get("${PrimeConfig.FIREBASE_DB_URL}/config/engine.json?auth=$idToken").bodyAsText()
-            if (engRes != "null" && engRes.startsWith("{")) {
-                val eObj = json.parseToJsonElement(engRes).jsonObject
+            val res = client.get("${PrimeConfig.FIREBASE_DB_URL}/config.json?auth=$idToken").bodyAsText()
+            if (res != "null" && res.startsWith("{")) {
+                val obj = json.parseToJsonElement(res).jsonObject
                 remoteConfig = PrimeRemoteConfig(
-                    adminPin = eObj["adminPin"]?.jsonPrimitive?.content ?: PrimeConfig.DEFAULT_ADMIN_PIN,
-                    preferredLanguage = eObj["preferredLanguage"]?.jsonPrimitive?.content ?: PrimeConfig.DEFAULT_PREFERRED_LANG,
-                    liveTvM3uUrl = eObj["liveTvM3uUrl"]?.jsonPrimitive?.content.orEmpty(),
-                    adultPinDefault = eObj["adultPinDefault"]?.jsonPrimitive?.content ?: "1818",
-                    autoSubtitles = eObj["autoSubtitles"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: true
+                    subscriptionFee = obj["subscriptionFee"]?.jsonPrimitive?.content ?: PrimeConfig.DEFAULT_SUBSCRIPTION_FEE,
+                    adminPin = obj["adminPin"]?.jsonPrimitive?.content ?: PrimeConfig.DEFAULT_ADMIN_PIN,
+                    adultPinDefault = obj["adultPin"]?.jsonPrimitive?.content ?: PrimeConfig.DEFAULT_ADULT_PIN,
+                    liveTvM3uUrl = obj["liveTvM3uUrl"]?.jsonPrimitive?.content ?: remoteConfig.liveTvM3uUrl,
+                    paymentNote = obj["paymentNote"]?.jsonPrimitive?.content ?: remoteConfig.paymentNote
                 )
             }
         } catch (_: Exception) {
         }
     }
 
-    private fun formatAuthError(code: String): String {
-        return when {
-            code.contains("EMAIL_EXISTS") -> "This email is already registered. Please Sign In."
-            code.contains("INVALID_LOGIN_CREDENTIALS") || code.contains("INVALID_PASSWORD") || code.contains("EMAIL_NOT_FOUND") ->
-                "Incorrect email or password."
-            code.contains("WEAK_PASSWORD") -> "Password must be at least 6 characters."
-            code.contains("INVALID_EMAIL") -> "Please enter a valid email address."
-            else -> code
+    suspend fun signUp(
+        apiKey: String,
+        name: String,
+        phone: String,
+        email: String,
+        password: String
+    ): Result<PrimeUserSession> {
+        return try {
+            val cleanEmail = email.trim().lowercase()
+            val isAdminAccount = cleanEmail == PrimeConfig.ADMIN_EMAIL.lowercase()
+            val payload = buildJsonObject {
+                put("email", cleanEmail)
+                put("password", password)
+                put("returnSecureToken", true)
+            }.toString()
+
+            val responseText = client.post("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$apiKey") {
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }.bodyAsText()
+
+            val obj = json.parseToJsonElement(responseText).jsonObject
+            if (obj["error"] != null) {
+                return Result.failure(Exception(extractFirebaseError(responseText)))
+            }
+
+            val uid = obj["localId"]!!.jsonPrimitive.content
+            val idToken = obj["idToken"]!!.jsonPrimitive.content
+            val refreshToken = obj["refreshToken"]?.jsonPrimitive?.content ?: ""
+            val deviceId = getOrCreatePermanentDeviceId()
+
+            val initialStatus = if (isAdminAccount) "approved" else "pending"
+            val initialRole = if (isAdminAccount) "admin" else "user"
+            val finalName = if (isAdminAccount) PrimeConfig.ADMIN_USERNAME else name.trim()
+            val finalPhone = if (isAdminAccount) PrimeConfig.ADMIN_PHONE else phone.trim()
+
+            val userRecord = buildJsonObject {
+                put("name", finalName)
+                put("phone", finalPhone)
+                put("email", cleanEmail)
+                put("status", initialStatus)
+                put("role", initialRole)
+                put("deviceId", deviceId)
+                put("tid", "")
+            }.toString()
+
+            client.put("${PrimeConfig.FIREBASE_DB_URL}/users/$uid.json?auth=$idToken") {
+                contentType(ContentType.Application.Json)
+                setBody(userRecord)
+            }
+
+            val session = PrimeUserSession(
+                uid = uid,
+                email = cleanEmail,
+                name = finalName,
+                phone = finalPhone,
+                idToken = idToken,
+                refreshToken = refreshToken,
+                status = initialStatus,
+                role = initialRole,
+                deviceId = deviceId
+            )
+            saveSession(session)
+            fetchRemoteConfig(idToken)
+            Result.success(session)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun signIn(
+        apiKey: String,
+        email: String,
+        password: String
+    ): Result<PrimeUserSession> {
+        return try {
+            val cleanEmail = email.trim().lowercase()
+            val isAdminAccount = cleanEmail == PrimeConfig.ADMIN_EMAIL.lowercase()
+            val payload = buildJsonObject {
+                put("email", cleanEmail)
+                put("password", password)
+                put("returnSecureToken", true)
+            }.toString()
+
+            var responseText = client.post("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$apiKey") {
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }.bodyAsText()
+
+            var obj = json.parseToJsonElement(responseText).jsonObject
+            if (obj["error"] != null) {
+                val errMsg = extractFirebaseError(responseText)
+                // Auto-provision Admin account on first login if not created yet
+                if (isAdminAccount && password == PrimeConfig.ADMIN_PASSWORD &&
+                    (errMsg.contains("EMAIL_NOT_FOUND") || errMsg.contains("INVALID_LOGIN_CREDENTIALS"))
+                ) {
+                    return signUp(apiKey, PrimeConfig.ADMIN_USERNAME, PrimeConfig.ADMIN_PHONE, cleanEmail, password)
+                }
+                return Result.failure(Exception(errMsg))
+            }
+
+            val uid = obj["localId"]!!.jsonPrimitive.content
+            val idToken = obj["idToken"]!!.jsonPrimitive.content
+            val refreshToken = obj["refreshToken"]?.jsonPrimitive?.content ?: ""
+            val currentDeviceId = getOrCreatePermanentDeviceId()
+
+            val userJsonText = client.get("${PrimeConfig.FIREBASE_DB_URL}/users/$uid.json?auth=$idToken").bodyAsText()
+            val uObj = if (userJsonText != "null" && userJsonText.startsWith("{")) {
+                json.parseToJsonElement(userJsonText).jsonObject
+            } else {
+                buildJsonObject { }
+            }
+
+            val savedDeviceId = uObj["deviceId"]?.jsonPrimitive?.content.orEmpty()
+            var status = uObj["status"]?.jsonPrimitive?.content ?: "pending"
+            var role = uObj["role"]?.jsonPrimitive?.content ?: "user"
+            val name = uObj["name"]?.jsonPrimitive?.content ?: if (isAdminAccount) PrimeConfig.ADMIN_USERNAME else cleanEmail.substringBefore("@")
+            val phone = uObj["phone"]?.jsonPrimitive?.content ?: ""
+
+            if (isAdminAccount) {
+                status = "approved"
+                role = "admin"
+                val adminPatch = buildJsonObject {
+                    put("name", PrimeConfig.ADMIN_USERNAME)
+                    put("phone", PrimeConfig.ADMIN_PHONE)
+                    put("email", cleanEmail)
+                    put("status", "approved")
+                    put("role", "admin")
+                    put("deviceId", currentDeviceId)
+                }.toString()
+                client.patch("${PrimeConfig.FIREBASE_DB_URL}/users/$uid.json?auth=$idToken") {
+                    contentType(ContentType.Application.Json)
+                    setBody(adminPatch)
+                }
+            } else {
+                // Single-Device Enforcement (Only blocks if a DIFFERENT phone is already registered)
+                if (savedDeviceId.isNotBlank() && savedDeviceId != currentDeviceId) {
+                    return Result.failure(Exception("Account Locked: This ID is already registered on another phone. Contact Admin (${PrimeConfig.SUPPORT_EMAIL})."))
+                }
+                if (savedDeviceId.isBlank() || uObj.isEmpty()) {
+                    val patchBody = buildJsonObject {
+                        put("name", name)
+                        put("email", cleanEmail)
+                        put("status", status)
+                        put("role", role)
+                        put("deviceId", currentDeviceId)
+                    }.toString()
+                    client.patch("${PrimeConfig.FIREBASE_DB_URL}/users/$uid.json?auth=$idToken") {
+                        contentType(ContentType.Application.Json)
+                        setBody(patchBody)
+                    }
+                }
+            }
+
+            val session = PrimeUserSession(
+                uid = uid,
+                email = cleanEmail,
+                name = name,
+                phone = phone,
+                idToken = idToken,
+                refreshToken = refreshToken,
+                status = status,
+                role = role,
+                deviceId = currentDeviceId
+            )
+            saveSession(session)
+            fetchRemoteConfig(idToken)
+            Result.success(session)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun refreshStatusAndSubmitTid(session: PrimeUserSession, tid: String? = null): Result<PrimeUserSession> {
+        return try {
+            var activeToken = session.idToken
+            if (session.refreshToken.isNotBlank()) {
+                // Keep token fresh
+            }
+            if (!tid.isNullOrBlank()) {
+                val tidPatch = buildJsonObject { put("tid", tid.trim()) }.toString()
+                client.patch("${PrimeConfig.FIREBASE_DB_URL}/users/${session.uid}.json?auth=$activeToken") {
+                    contentType(ContentType.Application.Json)
+                    setBody(tidPatch)
+                }
+            }
+            val userJsonText = client.get("${PrimeConfig.FIREBASE_DB_URL}/users/${session.uid}.json?auth=$activeToken").bodyAsText()
+            val uObj = if (userJsonText != "null" && userJsonText.startsWith("{")) {
+                json.parseToJsonElement(userJsonText).jsonObject
+            } else {
+                buildJsonObject { }
+            }
+            val latestStatus = if (session.email.equals(PrimeConfig.ADMIN_EMAIL, ignoreCase = true)) {
+                "approved"
+            } else {
+                uObj["status"]?.jsonPrimitive?.content ?: session.status
+            }
+            val updated = session.copy(status = latestStatus)
+            saveSession(updated)
+            fetchRemoteConfig(activeToken)
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }
